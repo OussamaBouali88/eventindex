@@ -46,6 +46,17 @@ pub struct BudgetAssumptions {
     pub assumptions: Vec<Assumption>,
 }
 
+impl BudgetAssumptions {
+    /// Budgeted outcome for the period: `base_revenue - base_costs`.
+    ///
+    /// This is the threshold `ScenarioResult::prob_miss_budget` is measured
+    /// against, for both the hedged and the unhedged case. It can be negative
+    /// (a budgeted loss).
+    pub fn budget(&self) -> f64 {
+        self.base_revenue - self.base_costs
+    }
+}
+
 /// A single budget assumption
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Assumption {
@@ -275,11 +286,15 @@ pub struct ScenarioResult {
     pub percentile_75: f64,
     /// 95th percentile
     pub percentile_95: f64,
-    /// Value at Risk (95%)
+    /// Value at Risk (95%), measured from this case's own expected value:
+    /// `expected_value - percentile_5`.
     pub var_95: f64,
-    /// Conditional VaR (Expected Shortfall)
+    /// Conditional VaR (expected shortfall, 95%), measured from this case's own
+    /// expected value: `expected_value` minus the mean of the worst 5% of paths.
     pub cvar_95: f64,
-    /// Probability of missing budget
+    /// Probability of missing budget: the share of paths strictly below the
+    /// budget, `base_revenue - base_costs` (see [`BudgetAssumptions::budget`]).
+    /// The hedged and unhedged cases use the same threshold.
     pub prob_miss_budget: f64,
 }
 

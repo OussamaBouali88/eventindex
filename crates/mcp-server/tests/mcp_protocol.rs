@@ -322,6 +322,17 @@ async fn hedge_simulation_is_reproducible_and_reduces_variance() {
     assert!(a["variance_reduction"].as_f64().unwrap() > 0.0);
     assert_eq!(a["monte_carlo_stats"]["num_simulations"], json!(5000));
 
+    // prob_miss_budget is measured against the budget (120M - 95M), the same
+    // threshold for both cases, so an effective hedge never raises it (#6).
+    let base_miss = a["base_case"]["prob_miss_budget"].as_f64().unwrap();
+    let hedged_miss = a["hedged_case"]["prob_miss_budget"].as_f64().unwrap();
+    assert!(
+        hedged_miss <= base_miss,
+        "hedged {hedged_miss} > unhedged {base_miss}"
+    );
+    // Every path where the event occurs falls below budget; no other path does.
+    assert!((base_miss - 0.35).abs() < 0.03, "unhedged {base_miss}");
+
     // Empty risk list is an invalid-params protocol error.
     let mut p = CallToolRequestParams::new("simulate_hedge_scenario");
     p = p.with_arguments(

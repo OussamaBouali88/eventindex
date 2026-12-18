@@ -105,7 +105,7 @@ read-only; none places, routes or cancels an order.
 | `get_unhedged_exposures` | Exposures with impact, probability, risk date, priority, suggested surface |
 | `get_compliance_policy` | Blocked taxonomies, jurisdiction rules, position limits, MNPI settings |
 | `check_order_compliance` | Pre-trade decision, violations, warnings and required attestations for a proposed order |
-| `simulate_hedge_scenario` | Monte Carlo budget-at-risk, hedged vs unhedged: VaR/CVaR 95, P(miss budget), variance reduction, hedge cost-benefit |
+| `simulate_hedge_scenario` | Monte Carlo budget-at-risk, hedged vs unhedged: VaR/CVaR 95 (from each case's mean), P(miss budget) against revenue minus costs, variance reduction, hedge cost-benefit |
 
 <p align="center">
   <img src="docs/assets/screenshots/compliance.png" width="820" alt="check_order_compliance results for five proposed orders and a hedged vs unhedged Monte Carlo comparison, called over MCP" />

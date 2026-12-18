@@ -288,16 +288,17 @@ simulate_hedge_scenario {"base_revenue": 120000000, "base_costs": 100000000, "se
     {"name": "EXP-001", "probability": 0.4, "impact_min": 5000000, "impact_mode": 5000000, "impact_max": 5000000},
     {"name": "EXP-002", "probability": 0.6, "impact_min": 2500000, "impact_mode": 2500000, "impact_max": 2500000,
      "hedge_effectiveness": 0.8, "hedge_cost": 230000, "surface_id": "FED-RATE-MAR-2025"}]}
--> base_case:   expected_value 16507250, var_95 4007250, cvar_95 4007250, prob_miss_budget 0.2422
-   hedged_case: expected_value 17714650, var_95 3214650, cvar_95 3214650, prob_miss_budget 0.3967
+-> base_case:   expected_value 16507250, var_95 4007250, cvar_95 4007250, prob_miss_budget 0.7582
+   hedged_case: expected_value 17714650, var_95 3214650, cvar_95 3214650, prob_miss_budget 0.7582
    cost_benefit: total_hedge_cost 230000, expected_loss_reduction 1207400, net_benefit 977400
    variance_reduction 0.104, num_simulations 10000
 ```
 
-The hedge lowers VaR and CVaR and has a positive net benefit, yet the hedged
-`prob_miss_budget` is higher. That is issue [#6](https://github.com/esploro-group/eventindex/issues/6):
-each case is measured against 90% of its own mean rather than the budget. The
-`eventindex-hedge-simulation` skill tells the agent to report it with that caveat.
+The hedge lowers VaR and CVaR and has a positive net benefit. `prob_miss_budget`
+is the share of paths below the 20M budget (revenue minus costs), the same
+threshold for both cases. It does not move here: any path where either event
+occurs still lands below budget, because the hedge covers only 80% of EXP-002.
+VaR and CVaR are measured from each case's own expected value.
 
 ## Troubleshooting
 

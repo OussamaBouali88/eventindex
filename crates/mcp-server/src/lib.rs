@@ -503,7 +503,7 @@ impl EventIndexMcp {
     }
 
     #[tool(
-        description = "Monte Carlo budget-at-risk for a set of event risks, hedged vs unhedged. Returns expected value, percentiles, VaR/CVaR(95), probability of missing budget, variance reduction and hedge cost-benefit.",
+        description = "Monte Carlo budget-at-risk for a set of event risks, hedged vs unhedged. Returns expected value, percentiles, VaR/CVaR(95), probability of missing budget, variance reduction and hedge cost-benefit. var_95 and cvar_95 are measured from each case's own expected value; prob_miss_budget is the share of paths below the budget (base_revenue - base_costs), the same threshold for both cases.",
         annotations(
             title = "Hedge scenario simulation",
             read_only_hint = true,

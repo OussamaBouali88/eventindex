@@ -10,7 +10,7 @@ description: Simulate a hedge with EventIndex's Monte Carlo engine and compare b
 ## Before you start
 
 - You need the eventindex MCP tools (`simulate_hedge_scenario`, `get_unhedged_exposures`, `get_market_snapshot`). If they are missing, run `eventindex-mcp --version`; if that fails, tell the user to install it with `cargo install --locked --git https://github.com/esploro-group/eventindex eventindex-mcp` and stop.
-- **`prob_miss_budget` is not measured against the budget yet** (open issue [#6](https://github.com/esploro-group/eventindex/issues/6)). Each case counts paths below 90% of that case's own mean, so a hedge that raises the mean also raises its own bar, and the hedged case can show a higher figure than the unhedged one. Report it with that caveat, and lead with expected value, VaR/CVaR 95 and variance reduction instead.
+- **What each figure is measured against.** `prob_miss_budget` is the share of paths below the budget, `base_revenue - base_costs`, with the same threshold for the hedged and unhedged cases. `var_95` and `cvar_95` are measured from each case's own expected value, not from the budget.
 - The hedge cost is reported in `cost_benefit`; it is not subtracted from the simulated outcomes, so compare `net_benefit`, not the two expected values, when you judge whether a hedge pays.
 - The simulation runs on whatever you pass. Its result is only as good as the inputs, so every input must come from the user or from a tool result, and the report must say which.
 
@@ -34,7 +34,7 @@ Risks:      <name>: p <p>, impact <min>/<mode>/<max>, hedge <eff> at cost <k>  (
 Run:        <num_simulations> paths, seed <s>                             [simulate_hedge_scenario]
 Unhedged:   expected <e>, VaR95 <v>, CVaR95 <cv>, P(miss budget) <m>
 Hedged:     expected <e>, VaR95 <v>, CVaR95 <cv>, P(miss budget) <m>
-            (P(miss budget) is against 90% of each case's own mean, #6)
+            (P(miss budget) is against budget <r - c>; VaR/CVaR from each case's own expected value)
 Hedge:      cost <k>, net benefit <nb>, variance reduction <x>
 Reading:    <one or two plain sentences; say what the result depends on most>
 ```

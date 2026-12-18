@@ -24,7 +24,7 @@ cancels an order.
 | `get_unhedged_exposures` | Exposures with impact, probability, risk date, priority, suggested surface | `api_gateway::PortfolioService` |
 | `get_compliance_policy` | Blocked taxonomies, jurisdiction rules, position limits, MNPI settings | `compliance_router::PolicyGraph` |
 | `check_order_compliance` | Pre-trade check: taxonomy, jurisdiction, retail, tier, EQC approval, limits, MNPI | `compliance_router::ComplianceChecker` |
-| `simulate_hedge_scenario` | Monte Carlo budget-at-risk, hedged vs unhedged (VaR/CVaR95, P(miss budget)) | `fpa::MonteCarloEngine` |
+| `simulate_hedge_scenario` | Monte Carlo budget-at-risk, hedged vs unhedged (VaR/CVaR95 from each case's mean, P(miss budget) against revenue minus costs) | `fpa::MonteCarloEngine` |
 
 Portfolio and market data come from the bundled demo dataset (the same one the
 REST API serves). Compliance and simulation tools run the production code paths

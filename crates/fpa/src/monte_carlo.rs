@@ -55,13 +55,16 @@ impl MonteCarloEngine {
     pub fn simulate(&self, scenario: &ForecastingScenario) -> ScenarioAnalysis {
         let start = Instant::now();
 
+        // Both cases are measured against the same budget threshold.
+        let budget = scenario.budget_assumptions.budget();
+
         // Run unhedged simulation
         let base_outcomes = self.run_simulation(scenario, false);
-        let base_case = self.compute_result(&base_outcomes);
+        let base_case = self.compute_result(&base_outcomes, budget);
 
         // Run hedged simulation
         let hedged_outcomes = self.run_simulation(scenario, true);
-        let hedged_case = self.compute_result(&hedged_outcomes);
+        let hedged_case = self.compute_result(&hedged_outcomes, budget);
 
         // Calculate variance reduction
         let variance_reduction = if base_case.std_deviation > 0.0 {
@@ -254,8 +257,11 @@ impl MonteCarloEngine {
         delay.max(0.0) as i32
     }
 
-    /// Compute result statistics from outcomes
-    fn compute_result(&self, outcomes: &[f64]) -> ScenarioResult {
+    /// Compute result statistics from outcomes.
+    ///
+    /// `var_95` and `cvar_95` are measured from the mean of `outcomes`;
+    /// `prob_miss_budget` is the share of outcomes strictly below `budget`.
+    fn compute_result(&self, outcomes: &[f64], budget: f64) -> ScenarioResult {
         let n = outcomes.len() as f64;
         if n == 0.0 {
             return ScenarioResult {
@@ -301,8 +307,8 @@ impl MonteCarloEngine {
             var_95
         };
 
-        // Probability of missing budget (assuming budget = mean of base)
-        let prob_miss = outcomes.iter().filter(|&&x| x < mean * 0.9).count() as f64 / n;
+        // Probability of missing budget: share of paths strictly below the budget.
+        let prob_miss = outcomes.iter().filter(|&&x| x < budget).count() as f64 / n;
 
         ScenarioResult {
             expected_value: mean,
@@ -577,5 +583,106 @@ mod tests {
             analysis1.hedged_case.expected_value,
             analysis2.hedged_case.expected_value
         );
+    }
+
+    /// Scenario with no assumptions or milestones and fixed-impact event risks,
+    /// so every path is the budget minus the events that occurred.
+    fn event_scenario(
+        base_revenue: f64,
+        base_costs: f64,
+        risks: &[(f64, f64, Option<f64>)],
+    ) -> ForecastingScenario {
+        let mut scenario = create_test_scenario();
+        scenario.budget_assumptions.base_revenue = base_revenue;
+        scenario.budget_assumptions.base_costs = base_costs;
+        scenario.budget_assumptions.assumptions = vec![];
+        scenario.timeline_expectations.milestones = vec![];
+        scenario.risk_factors = risks
+            .iter()
+            .map(|&(probability, impact, hedge_effectiveness)| RiskFactor {
+                id: Uuid::new_v4(),
+                name: "Event".to_string(),
+                category: RiskCategory::Regulatory,
+                surface_id: None,
+                probability,
+                impact,
+                impact_distribution: Distribution::Fixed { value: impact },
+                correlations: vec![],
+                hedgeable: hedge_effectiveness.is_some(),
+                hedge_effectiveness,
+            })
+            .collect();
+        scenario
+    }
+
+    #[test]
+    fn test_prob_miss_budget_is_measured_against_budget() {
+        // Budget 20M; a 0.5 chance of a 1M shortfall puts about half the paths below
+        // it, even though every path is within 10% of the mean.
+        let scenario = event_scenario(120_000_000.0, 100_000_000.0, &[(0.5, 1_000_000.0, None)]);
+        let analysis = MonteCarloEngine::new(10_000)
+            .with_seed(42)
+            .simulate(&scenario);
+
+        let base = &analysis.base_case;
+        assert!((base.prob_miss_budget - 0.5).abs() < 0.03, "{base:?}");
+        // With no hedges both cases are identical, threshold included.
+        assert_eq!(base.prob_miss_budget, analysis.hedged_case.prob_miss_budget);
+    }
+
+    #[test]
+    fn test_effective_hedge_never_increases_prob_miss_budget() {
+        // Inputs from the documented MCP example where the old per-case
+        // threshold made the hedged case look worse (#6).
+        let documented = event_scenario(
+            120_000_000.0,
+            100_000_000.0,
+            &[(0.4, 5_000_000.0, None), (0.6, 2_500_000.0, Some(0.8))],
+        );
+        // A full hedge of the only risk: every hedged path meets the budget.
+        let full = event_scenario(
+            120_000_000.0,
+            100_000_000.0,
+            &[(0.6, 2_500_000.0, Some(1.0))],
+        );
+
+        for scenario in [create_test_scenario(), documented, full.clone()] {
+            for seed in [1, 7, 42, 12345] {
+                let analysis = MonteCarloEngine::new(5_000)
+                    .with_seed(seed)
+                    .simulate(&scenario);
+                assert!(
+                    analysis.hedged_case.prob_miss_budget <= analysis.base_case.prob_miss_budget,
+                    "seed {seed}: hedged {} > unhedged {}",
+                    analysis.hedged_case.prob_miss_budget,
+                    analysis.base_case.prob_miss_budget
+                );
+            }
+        }
+
+        let analysis = MonteCarloEngine::new(5_000).with_seed(42).simulate(&full);
+        assert_eq!(analysis.hedged_case.prob_miss_budget, 0.0);
+        assert!((analysis.base_case.prob_miss_budget - 0.6).abs() < 0.03);
+    }
+
+    #[test]
+    fn test_prob_miss_budget_with_negative_budgeted_margin() {
+        // Budgeted loss of 500k; a 0.5 chance of a further 200k loss, fully hedged.
+        let scenario = event_scenario(1_000_000.0, 1_500_000.0, &[(0.5, 200_000.0, Some(1.0))]);
+        assert_eq!(scenario.budget_assumptions.budget(), -500_000.0);
+
+        let analysis = MonteCarloEngine::new(10_000)
+            .with_seed(42)
+            .simulate(&scenario);
+
+        // Unhedged: only paths where the event occurs fall below the budget.
+        assert!(
+            (analysis.base_case.prob_miss_budget - 0.5).abs() < 0.03,
+            "{:?}",
+            analysis.base_case
+        );
+        // Hedged: every path lands exactly on the budget, which is not a miss.
+        // (The old `x < mean * 0.9` rule counted all of them as misses.)
+        assert_eq!(analysis.hedged_case.prob_miss_budget, 0.0);
     }
 }
