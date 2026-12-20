@@ -16,3 +16,11 @@ ignore = [
     # ed25519-dalek 3. Tracked in #7.
     "RUSTSEC-2026-0620",
 ]
+
+[output]
+# Fail on "unsound" advisories too, not only vulnerabilities. Memory-safety
+# advisories such as RUSTSEC-2026-0442 (arrow-data out-of-bounds read, #45) are
+# published as "unsound" and would otherwise only show up as warnings.
+deny = ["unsound"]
+# cargo-audit 0.22 rejects an [output] table without this field.
+quiet = false

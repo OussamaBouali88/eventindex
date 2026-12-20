@@ -24,3 +24,9 @@ jobs:
       - uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+      # audit-check only reports; it never fails on "unsound" advisories and
+      # ignores .cargo/audit.toml's [output] deny list. Run cargo-audit itself
+      # (installed by the step above) so a lockfile with a denied advisory,
+      # e.g. arrow-data < 60.1.0 (RUSTSEC-2026-0442, #45), fails this job.
+      - name: Fail on denied advisories
+        run: cargo audit
