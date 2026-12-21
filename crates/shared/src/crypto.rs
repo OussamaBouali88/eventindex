@@ -94,7 +94,8 @@ pub fn verify_signature(
         .map_err(|e| anyhow!("Signature verification failed: {}", e))
 }
 
-/// Signed data structure for tamper-proof records
+/// Signed data structure: changes to `data` are detectable by anyone who
+/// holds and trusts `public_key`
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedData<T> {
     pub data: T,

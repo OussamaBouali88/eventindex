@@ -7,10 +7,11 @@ pub mod analytics;
 pub mod snapshot;
 
 pub use snapshot::{
-    ComplianceSnapshot, MarketEngineSnapshot, SnapshotAttestation, SnapshotConfig, SnapshotEntry,
-    SnapshotHeader, SnapshotHedger, SnapshotManager, SnapshotOrder, SnapshotOrderBook,
-    SnapshotOrderBookLevel, SnapshotPosition, SnapshotStats, SnapshotSurface, SnapshotTrade,
-    SystemSnapshot, VerificationResult, SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
+    snapshot_hash, ComplianceSnapshot, MarketEngineSnapshot, SnapshotAttestation, SnapshotConfig,
+    SnapshotEntry, SnapshotHashStatus, SnapshotHeader, SnapshotHedger, SnapshotManager,
+    SnapshotOrder, SnapshotOrderBook, SnapshotOrderBookLevel, SnapshotPosition, SnapshotStats,
+    SnapshotSurface, SnapshotTrade, SystemSnapshot, VerificationResult, SNAPSHOT_HASH_DOMAIN,
+    SNAPSHOT_HASH_PREFIX, SNAPSHOT_MAGIC, SNAPSHOT_VERSION,
 };
 
 pub use analytics::{

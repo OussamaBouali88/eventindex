@@ -3,6 +3,7 @@ pub mod ledger;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use ed25519_dalek::{SigningKey, VerifyingKey};
 use eventindex_shared::{HealthStatus, Module};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,11 +12,11 @@ use tracing::info;
 pub use events::*;
 pub use ledger::*;
 
-/// Audit module for tamper-proof event logging
+/// Audit module for tamper-evident event logging
 ///
 /// Provides:
-/// - Append-only audit ledger with Ed25519 signatures
-/// - Chain integrity verification
+/// - Append-only audit ledger: SHA-256 hash chain, Ed25519 signatures
+/// - Chain integrity verification against a set of trusted keys
 /// - Query APIs for regulators and internal audit
 /// - Export functionality for compliance reporting
 pub struct Audit {
@@ -23,6 +24,8 @@ pub struct Audit {
     running: bool,
     ledger: Option<Arc<AuditLedger>>,
     storage_path: Option<PathBuf>,
+    signing_key: Option<SigningKey>,
+    trusted_keys: Vec<VerifyingKey>,
 }
 
 impl Audit {
@@ -32,11 +35,28 @@ impl Audit {
             running: false,
             ledger: None,
             storage_path: None,
+            signing_key: None,
+            trusted_keys: Vec::new(),
         }
     }
 
     pub fn with_storage_path(mut self, path: PathBuf) -> Self {
         self.storage_path = Some(path);
+        self
+    }
+
+    /// Sign events with this key. Without it, `start` generates a new key,
+    /// so a persistent ledger reopened later would not trust its own
+    /// earlier events.
+    pub fn with_signing_key(mut self, key: SigningKey) -> Self {
+        self.signing_key = Some(key);
+        self
+    }
+
+    /// Additional public keys to accept during verification (for example
+    /// keys used before a rotation).
+    pub fn with_trusted_keys(mut self, keys: impl IntoIterator<Item = VerifyingKey>) -> Self {
+        self.trusted_keys.extend(keys);
         self
     }
 
@@ -98,12 +118,16 @@ impl Module for Audit {
     async fn start(&mut self) -> Result<()> {
         info!("Starting Audit module");
 
-        let signing_key = AuditLedger::generate_signing_key();
+        let signing_key = self
+            .signing_key
+            .clone()
+            .unwrap_or_else(AuditLedger::generate_signing_key);
 
         let ledger = match &self.storage_path {
             Some(path) => AuditLedger::open(path, signing_key)?,
             None => AuditLedger::open_temporary(signing_key)?,
-        };
+        }
+        .with_trusted_keys(self.trusted_keys.iter().copied());
 
         // Log system start event
         let event = ledger.append(

@@ -120,8 +120,10 @@ stateDiagram-v2
 
 ### Audit (`audit`)
 
-`AuditLedger` appends events to a Sled-backed, hash-chained log, signs each
-event with Ed25519 and can verify the chain (`verify_chain`).
+`AuditLedger` appends events to a Sled-backed log, chains each event to the
+previous one with SHA-256, signs each event with Ed25519 and can verify the
+chain against a set of trusted keys (`verify_chain`, `verify_path`). See
+[Audit ledger](../features/audit.md).
 
 ### Analytics (`analytics`, `data-engine`)
 

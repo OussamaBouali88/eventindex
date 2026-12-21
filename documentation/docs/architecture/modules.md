@@ -114,8 +114,9 @@ does not serve HTTP.
 
 ### audit
 
-`AuditLedger`: a Sled-backed, hash-chained event log with Ed25519 signatures,
-queries by actor, surface or time range, chain verification and JSON export.
+`AuditLedger`: a Sled-backed event log with a SHA-256 hash chain and Ed25519
+signatures, queries by actor, surface or time range, chain verification
+against trusted keys and JSON export. See [Audit ledger](../features/audit.md).
 
 ### analytics
 
@@ -128,7 +129,7 @@ curves (`ProbabilityCalculator`) and delta-of-delay heatmaps
 
 Parquet export of orders, trades and positions (`ParquetExporter`), DuckDB
 queries over them (`AnalyticsEngine`), and versioned system snapshots
-(`SnapshotManager`).
+(`SnapshotManager`) stored with a SHA-256 hash that is checked on load.
 
 ### reporting
 

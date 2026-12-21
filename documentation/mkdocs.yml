@@ -61,6 +61,7 @@ nav:
     - Liquidity: features/liquidity.md
     - Analytics: features/analytics.md
     - Compliance: features/compliance.md
+    - Audit Ledger: features/audit.md
   - Operations:
     - Deployment: operations/deployment.md
     - Monitoring: operations/monitoring.md

@@ -3,17 +3,85 @@ use anyhow::{anyhow, Result};
 use chrono::Utc;
 use rkyv::rancor::Error as RkyvError;
 use rkyv::util::AlignedVec;
+use sha2::{Digest, Sha256};
 use sled::{Db, Tree};
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 /// Tree names for sled storage
 const SNAPSHOTS_TREE: &str = "snapshots";
 const MANIFEST_KEY: &[u8] = b"manifest";
+
+/// Domain-separation tag hashed at the start of every snapshot hash.
+pub const SNAPSHOT_HASH_DOMAIN: &str = "eventindex/snapshot/v2";
+
+/// Prefix of the `hash` stored in a [`SnapshotEntry`] for SHA-256 hashes.
+/// Entries without it were written by earlier releases (legacy hash).
+pub const SNAPSHOT_HASH_PREFIX: &str = "sha256:";
+
+/// SHA-256 hash of a snapshot file, as stored in [`SnapshotEntry::hash`]:
+/// `sha256:` followed by the lowercase hex digest of
+///
+/// `u64_be(len(tag)) || tag || u64_be(len(data)) || data`
+///
+/// where `tag` is [`SNAPSHOT_HASH_DOMAIN`] and `data` is the exact bytes of
+/// the snapshot file (the rkyv archive of the [`SystemSnapshot`]).
+pub fn snapshot_hash(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update((SNAPSHOT_HASH_DOMAIN.len() as u64).to_be_bytes());
+    hasher.update(SNAPSHOT_HASH_DOMAIN.as_bytes());
+    hasher.update((data.len() as u64).to_be_bytes());
+    hasher.update(data);
+    format!("{}{}", SNAPSHOT_HASH_PREFIX, hex::encode(hasher.finalize()))
+}
+
+/// Legacy 64-bit snapshot hash (`DefaultHasher`, hex), kept only to check
+/// snapshots written by earlier releases. Not collision-resistant, and not
+/// stable across Rust releases.
+fn legacy_snapshot_hash(data: &[u8]) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    data.hash(&mut hasher);
+    hex::encode(hasher.finish().to_le_bytes())
+}
+
+/// How a snapshot's stored hash was checked
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SnapshotHashStatus {
+    /// The SHA-256 hash matched.
+    Verified,
+    /// The snapshot has a legacy 64-bit hash, which matched. This is a weak
+    /// check only; re-create the snapshot to give it a SHA-256 hash.
+    LegacyHash,
+    /// The check failed or could not be run.
+    #[default]
+    Failed,
+}
+
+/// Check `bytes` against a stored entry hash.
+fn check_snapshot_hash(stored: &str, bytes: &[u8]) -> (SnapshotHashStatus, String) {
+    if stored.starts_with(SNAPSHOT_HASH_PREFIX) {
+        let calculated = snapshot_hash(bytes);
+        let status = if calculated == stored {
+            SnapshotHashStatus::Verified
+        } else {
+            SnapshotHashStatus::Failed
+        };
+        (status, calculated)
+    } else {
+        let calculated = legacy_snapshot_hash(bytes);
+        let status = if calculated == stored {
+            SnapshotHashStatus::LegacyHash
+        } else {
+            SnapshotHashStatus::Failed
+        };
+        (status, calculated)
+    }
+}
 
 /// Configuration for the snapshot manager
 #[derive(Debug, Clone)]
@@ -111,16 +179,13 @@ impl SnapshotManager {
         let bytes = rkyv::to_bytes::<RkyvError>(&snapshot)
             .map_err(|e| anyhow!("Failed to serialize snapshot: {}", e))?;
 
-        // Calculate hash
-        let hash = self.calculate_hash(&bytes);
-
         // Create snapshot entry
         let entry = SnapshotEntry {
             id: snapshot_id.clone(),
             sequence_number: snapshot.header.sequence_number,
             created_at: Utc::now().timestamp(),
             size_bytes: bytes.len() as u64,
-            hash: hex::encode(hash),
+            hash: snapshot_hash(&bytes),
             description: desc,
         };
 
@@ -165,13 +230,19 @@ impl SnapshotManager {
             .get_snapshot_entry(snapshot_id)?
             .ok_or_else(|| anyhow!("Snapshot entry not found"))?;
 
-        let calculated_hash = hex::encode(self.calculate_hash(&bytes));
-        if calculated_hash != entry.hash {
-            return Err(anyhow!(
-                "Snapshot integrity check failed: expected {}, got {}",
-                entry.hash,
-                calculated_hash
-            ));
+        match check_snapshot_hash(&entry.hash, &bytes) {
+            (SnapshotHashStatus::Verified, _) => {}
+            (SnapshotHashStatus::LegacyHash, _) => warn!(
+                snapshot_id = %snapshot_id,
+                "Snapshot has a legacy 64-bit hash; re-create it to store a SHA-256 hash"
+            ),
+            (SnapshotHashStatus::Failed, calculated_hash) => {
+                return Err(anyhow!(
+                    "Snapshot integrity check failed: expected {}, got {}",
+                    entry.hash,
+                    calculated_hash
+                ));
+            }
         }
 
         // Deserialize with rkyv (zero-copy where possible)
@@ -280,8 +351,8 @@ impl SnapshotManager {
         };
 
         // Verify hash
-        let calculated_hash = hex::encode(self.calculate_hash(&bytes));
-        if calculated_hash != entry.hash {
+        let (hash_status, calculated_hash) = check_snapshot_hash(&entry.hash, &bytes);
+        if hash_status == SnapshotHashStatus::Failed {
             return Ok(VerificationResult {
                 valid: false,
                 error: Some(format!(
@@ -291,17 +362,22 @@ impl SnapshotManager {
                 ..Default::default()
             });
         }
+        let warning = (hash_status == SnapshotHashStatus::LegacyHash).then(|| {
+            "Legacy 64-bit hash: a weak integrity check only; re-create the snapshot to store a SHA-256 hash".to_string()
+        });
 
         // Try to parse the archived data
         let aligned_bytes = aligned(&bytes);
         match rkyv::access::<ArchivedSystemSnapshot, RkyvError>(&aligned_bytes) {
             Ok(archived) => Ok(VerificationResult {
-                valid: true,
+                valid: hash_status == SnapshotHashStatus::Verified,
+                hash_status,
                 snapshot_id: snapshot_id.to_string(),
                 sequence_number: archived.header.sequence_number.to_native(),
                 size_bytes: bytes.len() as u64,
                 hash: calculated_hash,
                 error: None,
+                warning,
             }),
             Err(e) => Ok(VerificationResult {
                 valid: false,
@@ -370,13 +446,6 @@ impl SnapshotManager {
             .join(format!("{}.snap", snapshot_id))
     }
 
-    /// Calculate hash of data
-    fn calculate_hash(&self, data: &[u8]) -> [u8; 8] {
-        let mut hasher = DefaultHasher::new();
-        data.hash(&mut hasher);
-        hasher.finish().to_le_bytes()
-    }
-
     /// Get storage statistics
     pub fn stats(&self) -> Result<SnapshotStats> {
         let manifest = self.get_manifest()?;
@@ -405,12 +474,19 @@ impl SnapshotManager {
 /// Result of snapshot verification
 #[derive(Debug, Clone, Default)]
 pub struct VerificationResult {
+    /// `true` only when the SHA-256 hash matched and the archive is valid.
+    /// A snapshot with a matching legacy hash is not `valid`; see
+    /// `hash_status`.
     pub valid: bool,
+    /// How the stored hash was checked.
+    pub hash_status: SnapshotHashStatus,
     pub snapshot_id: String,
     pub sequence_number: u64,
     pub size_bytes: u64,
     pub hash: String,
     pub error: Option<String>,
+    /// Set for snapshots with a legacy hash.
+    pub warning: Option<String>,
 }
 
 /// Snapshot storage statistics
@@ -517,6 +593,97 @@ mod tests {
         let result = manager.verify_snapshot(&entry.id).unwrap();
         assert!(result.valid);
         assert_eq!(result.sequence_number, 100);
+    }
+
+    #[test]
+    fn test_snapshot_hash_known_vector() {
+        // Computed independently from the encoding documented on
+        // `snapshot_hash`.
+        assert_eq!(
+            snapshot_hash(b"EVTSNAP\0eventindex snapshot test vector"),
+            "sha256:fa28b98494463bcb775ad9860ab90793ff557f1a92203c15e18b8cfdd196b270"
+        );
+        assert_eq!(
+            snapshot_hash(b""),
+            "sha256:4b641b6ab6adb453f0eaf86510bf98a02f2a42f9fb517670817c15342220039c"
+        );
+    }
+
+    #[test]
+    fn test_snapshot_entry_uses_sha256() {
+        let manager = SnapshotManager::new_temporary().unwrap();
+        let entry = manager
+            .create_snapshot(create_test_snapshot(100), None)
+            .unwrap();
+        let bytes = fs::read(manager.snapshot_path(&entry.id)).unwrap();
+        assert_eq!(entry.hash, snapshot_hash(&bytes));
+
+        let result = manager.verify_snapshot(&entry.id).unwrap();
+        assert_eq!(result.hash_status, SnapshotHashStatus::Verified);
+        assert!(result.warning.is_none());
+    }
+
+    #[test]
+    fn test_tampered_snapshot_is_rejected() {
+        let manager = SnapshotManager::new_temporary().unwrap();
+        let entry = manager
+            .create_snapshot(create_test_snapshot(100), None)
+            .unwrap();
+        let path = manager.snapshot_path(&entry.id);
+        let original = fs::read(&path).unwrap();
+
+        // Flipping any single byte of the file breaks verification.
+        for i in 0..original.len() {
+            let mut bytes = original.clone();
+            bytes[i] ^= 1;
+            fs::write(&path, &bytes).unwrap();
+            let result = manager.verify_snapshot(&entry.id).unwrap();
+            assert!(!result.valid, "byte {i} is not covered");
+            assert_eq!(result.hash_status, SnapshotHashStatus::Failed);
+        }
+        fs::write(&path, &original).unwrap();
+        assert!(manager.verify_snapshot(&entry.id).unwrap().valid);
+
+        // Truncating or extending the file breaks it too.
+        fs::write(&path, &original[..original.len() - 1]).unwrap();
+        assert!(manager.load_snapshot(&entry.id).is_err());
+        let mut longer = original.clone();
+        longer.push(0);
+        fs::write(&path, &longer).unwrap();
+        assert!(manager.load_snapshot(&entry.id).is_err());
+    }
+
+    #[test]
+    fn test_legacy_snapshot_is_reported_as_legacy() {
+        let manager = SnapshotManager::new_temporary().unwrap();
+        let entry = manager
+            .create_snapshot(create_test_snapshot(100), None)
+            .unwrap();
+        let bytes = fs::read(manager.snapshot_path(&entry.id)).unwrap();
+
+        // Rewrite the index entry the way earlier releases stored it.
+        let legacy_entry = SnapshotEntry {
+            hash: legacy_snapshot_hash(&bytes),
+            ..entry.clone()
+        };
+        assert!(!legacy_entry.hash.starts_with(SNAPSHOT_HASH_PREFIX));
+        let entry_bytes = rkyv::to_bytes::<RkyvError>(&legacy_entry).unwrap();
+        manager
+            .snapshots_tree
+            .insert(entry.id.as_bytes(), entry_bytes.as_slice())
+            .unwrap();
+
+        let result = manager.verify_snapshot(&entry.id).unwrap();
+        assert_eq!(result.hash_status, SnapshotHashStatus::LegacyHash);
+        assert!(!result.valid);
+        assert!(result.warning.is_some());
+        assert!(result.error.is_none());
+
+        // Legacy snapshots still load, and re-creating one stores SHA-256.
+        let loaded = manager.load_snapshot(&entry.id).unwrap();
+        let upgraded = manager.create_snapshot(loaded, None).unwrap();
+        assert!(upgraded.hash.starts_with(SNAPSHOT_HASH_PREFIX));
+        assert!(manager.verify_snapshot(&upgraded.id).unwrap().valid);
     }
 
     #[test]

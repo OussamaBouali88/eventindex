@@ -146,7 +146,8 @@ API, and no WASM policy runtime.
 
 - `eqc`: the Event Qualification Committee workflow that approves surfaces
   (proposal, staged evaluation, committee votes with quorum).
-- `audit`: an append-only, hash-chained audit ledger with Ed25519-signed
-  events and chain verification.
+- `audit`: an append-only audit ledger with a SHA-256 hash chain,
+  Ed25519-signed events and verification against trusted keys (see
+  [Audit ledger](audit.md)).
 - `reporting`: large-trader, position-concentration and compliance-activity
   reports exported as JSON, CSV or XML.

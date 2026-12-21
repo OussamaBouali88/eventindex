@@ -77,7 +77,7 @@ HEDGE-PHARMA-001 in the US pass compliance?"* to have it call
 | Event Qualification Committee | Surface proposal workflow: staged review, committee votes with quorum, resolution standards, activate/suspend/delist | [`eqc`](crates/eqc) |
 | Market engine | Order book and matching for interval and edge-strike claims, sled-backed storage | [`market-engine`](crates/market-engine) |
 | Oracle and disputes | Signed feed aggregation, automated resolution, dispute ladder (panel, arbitrator) with time windows | [`oracle`](crates/oracle) |
-| Audit ledger | Append-only, sequence-numbered, Ed25519-signed audit events in sled | [`audit`](crates/audit) |
+| Audit ledger | Append-only, sequence-numbered audit events in sled: SHA-256 hash chain, Ed25519 signatures verified against trusted keys ([what verification proves](documentation/docs/features/audit.md)) | [`audit`](crates/audit) |
 | FP&A | Monte Carlo budget-at-risk (VaR/CVaR, probability of missing budget), hedge optimiser, what-if analysis | [`fpa`](crates/fpa) |
 | Analytics | Implied probability curves, delta-of-delay heatmaps, OHLCV/TWAP/VWAP, correlations; in-memory and DuckDB stores | [`analytics`](crates/analytics) |
 | Data engine | Parquet export, DuckDB queries over exports, rkyv snapshots | [`data-engine`](crates/data-engine) |

@@ -61,7 +61,8 @@ The binaries are independent processes; none of them calls another.
 - **Compile-time module selection.** `eventindex-core` has one Cargo feature
   per module; only compiled-in modules can be enabled with `--features`.
 - **Signed records.** Oracle feeds and audit events use Ed25519 signatures
-  (`ed25519-dalek`); the audit ledger is hash-chained.
+  (`ed25519-dalek`); the audit ledger is a SHA-256 hash chain verified
+  against trusted keys (see [Audit ledger](../features/audit.md)).
 - **Async.** Everything runs on Tokio.
 
 ## Technology stack

@@ -37,3 +37,4 @@ sled.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 rand.workspace = true
+sha2.workspace = true

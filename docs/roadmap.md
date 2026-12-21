@@ -15,7 +15,8 @@ commitment to dates.
   quorum, activate/suspend/delist.
 - **Oracle and disputes:** signed feed aggregation, automated resolution and
   a dispute ladder (panel, arbitrator) with time windows.
-- **Audit ledger:** append-only, sequence-numbered, Ed25519-signed events.
+- **Audit ledger:** append-only, sequence-numbered events in a SHA-256 hash
+  chain, Ed25519-signed and verified against a set of trusted keys.
 - **Analytics and FP&A:** implied probability curves, delta-of-delay heatmaps,
   OHLCV/TWAP/VWAP, Monte Carlo budget-at-risk and a hedge optimiser.
 - **Data:** Parquet export and embedded DuckDB queries.

@@ -37,9 +37,9 @@ Enterprise Hedging Desk         Venue / MM Cluster
 | FP&A Integration | Monte Carlo simulation for scenario modeling, hedge optimization (MinimizeVariance, MinimizeVaR, MinimizeCVaR, MaximizeSharpe), what-if analysis, and cost-benefit analysis. |
 | RWA/Insurance | Parametric trigger engine with external data feeds (NOAA, ISO, Port Authority), automated claim generation, and stepped/linear/fixed payout formulas. |
 | Data/Forecasting | DuckDB + Parquet analytics for implied curves, variance forecasts, EVT/Bayesian/probit ensembles, and hedged vs unhedged delta visualizations. |
-| Storage Layer | sled for hot state (orders, positions), Rkyv for authenticated snapshots, S3 Parquet for cold ledger. |
+| Storage Layer | sled for hot state (orders, positions), Rkyv snapshots with SHA-256 integrity hashes, S3 Parquet for cold ledger. |
 | Reporting | sqlx-backed schemas for CFTC Core Principle reports (CA, PCR, LTR) and venue surveillance exports. |
-| Audit/Attestation | Tamper-proof logs, signature fan-out, and replay utilities for regulators and internal audit. |
+| Audit/Attestation | Tamper-evident audit log (SHA-256 hash chain, Ed25519 signatures checked against trusted keys), queries and JSON export for regulators and internal audit. See [Audit ledger](../documentation/docs/features/audit.md) for what verification does and does not prove. |
 
 ## Messaging Fabric
 
@@ -65,5 +65,5 @@ Enterprise Hedging Desk         Venue / MM Cluster
 ## Security
 
 - Ed25519 identities per market domain and per oracle feed.
-- Rkyv snapshot signing ensures state integrity for regulators.
+- Rkyv snapshots are stored with a SHA-256 hash that is checked on load. The hash detects accidental or casual changes to a snapshot file; it is not a signature, so someone who can write both the file and the snapshot index can replace both.
 - Policy-managed secrets for venue connectivity, with hardware-backed key storage recommended for production venues.

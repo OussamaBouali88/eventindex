@@ -161,7 +161,8 @@ policy before it is accepted.
 
 ### Audit ledger
 
-The `audit` crate's hash-chained, Ed25519-signed event log.
+The `audit` crate's event log: SHA-256 hash-chained, Ed25519-signed and
+verified against trusted keys. See [Audit ledger](features/audit.md).
 
 ## Resolution
 
