@@ -39,6 +39,167 @@ pub struct SurfaceDefinition {
     pub contract_specs: ContractSpecifications,
 }
 
+/// A single internal-consistency problem found in a surface definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecIssue {
+    /// Field path of the offending value (for example, `intervals[0]`).
+    pub field: String,
+    /// One-line explanation of why the value is inconsistent.
+    pub reason: String,
+}
+
+impl std::fmt::Display for SpecIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.field, self.reason)
+    }
+}
+
+impl SurfaceDefinition {
+    /// Checks that this definition is internally consistent, returning every
+    /// problem found rather than stopping at the first one.
+    ///
+    /// Intervals are treated as half-open `[lower_bound, upper_bound)` ranges,
+    /// so a ladder is well-formed only when its bounds are contiguous and do
+    /// not overlap: one interval's `upper_bound` must equal the next one's
+    /// `lower_bound`. Intervals are sorted by their bounds before the ladder
+    /// is checked, so the order they were supplied in does not matter. The
+    /// half-open convention also means a bound shared by two adjacent
+    /// intervals pays out exactly once.
+    pub fn validate(&self) -> Result<(), Vec<SpecIssue>> {
+        let mut issues = Vec::new();
+
+        match &self.event_type {
+            EventType::Binary { .. } => {}
+            EventType::Scalar { min, max, .. } => {
+                if min >= max {
+                    issues.push(SpecIssue {
+                        field: "event_type.scalar.min".to_string(),
+                        reason: format!("min ({min}) must be strictly less than max ({max})"),
+                    });
+                }
+            }
+            EventType::DateBased { earliest, latest } => {
+                if earliest >= latest {
+                    issues.push(SpecIssue {
+                        field: "event_type.date_based.earliest".to_string(),
+                        reason: format!(
+                            "earliest ({earliest}) must be strictly before latest ({latest})"
+                        ),
+                    });
+                }
+            }
+            EventType::Categorical { options } => {
+                if options.len() < 2 {
+                    issues.push(SpecIssue {
+                        field: "event_type.categorical.options".to_string(),
+                        reason: "at least two options are required".to_string(),
+                    });
+                }
+                let mut duplicates: Vec<&str> = Vec::new();
+                for (index, option) in options.iter().enumerate() {
+                    if options[..index].contains(option) && !duplicates.contains(&option.as_str()) {
+                        duplicates.push(option.as_str());
+                    }
+                }
+                if !duplicates.is_empty() {
+                    issues.push(SpecIssue {
+                        field: "event_type.categorical.options".to_string(),
+                        reason: format!("duplicate options: {}", duplicates.join(", ")),
+                    });
+                }
+            }
+        }
+
+        match &self.resolution_mechanism {
+            ResolutionMechanism::MultiSource {
+                sources,
+                consensus_threshold,
+            } => {
+                if !(*consensus_threshold > 0.5 && *consensus_threshold <= 1.0) {
+                    issues.push(SpecIssue {
+                        field: "resolution_mechanism.multisource.consensus_threshold".to_string(),
+                        reason: format!(
+                            "consensus_threshold ({consensus_threshold}) must be in (0.5, 1.0]"
+                        ),
+                    });
+                }
+                if sources.len() < 2 {
+                    issues.push(SpecIssue {
+                        field: "resolution_mechanism.multisource.sources".to_string(),
+                        reason: "at least two sources are required".to_string(),
+                    });
+                }
+            }
+            ResolutionMechanism::OfficialAnnouncement { .. }
+            | ResolutionMechanism::DataFeed { .. }
+            | ResolutionMechanism::Oracle { .. }
+            | ResolutionMechanism::Manual { .. } => {}
+        }
+
+        for (index, interval) in self.intervals.iter().enumerate() {
+            if interval.lower_bound >= interval.upper_bound {
+                issues.push(SpecIssue {
+                    field: format!("intervals[{index}].lower_bound"),
+                    reason: format!(
+                        "interval [{}, {}) has lower_bound >= upper_bound; lower_bound must be strictly less",
+                        interval.lower_bound, interval.upper_bound
+                    ),
+                });
+            }
+        }
+
+        // Sort the ladder so overlap/gap detection is independent of input order.
+        let mut sorted: Vec<(usize, &IntervalDefinition)> =
+            self.intervals.iter().enumerate().collect();
+        sorted.sort_by(|(left_index, left), (right_index, right)| {
+            left.lower_bound
+                .total_cmp(&right.lower_bound)
+                .then_with(|| left.upper_bound.total_cmp(&right.upper_bound))
+                .then_with(|| left_index.cmp(right_index))
+        });
+        for pair in sorted.windows(2) {
+            let previous = pair[0].1;
+            let current = pair[1].1;
+            if current.lower_bound < previous.upper_bound {
+                issues.push(SpecIssue {
+                    field: "intervals".to_string(),
+                    reason: format!(
+                        "overlapping intervals [{}, {}) and [{}, {}): half-open bounds must be contiguous and non-overlapping",
+                        previous.lower_bound,
+                        previous.upper_bound,
+                        current.lower_bound,
+                        current.upper_bound
+                    ),
+                });
+            } else if current.lower_bound > previous.upper_bound {
+                issues.push(SpecIssue {
+                    field: "intervals".to_string(),
+                    reason: format!(
+                        "gap between [{}, {}) and [{}, {}): half-open bounds must be contiguous and non-overlapping",
+                        previous.lower_bound,
+                        previous.upper_bound,
+                        current.lower_bound,
+                        current.upper_bound
+                    ),
+                });
+            }
+        }
+
+        if self.expected_resolution.is_none() {
+            issues.push(SpecIssue {
+                field: "expected_resolution".to_string(),
+                reason: "expected_resolution is required".to_string(),
+            });
+        }
+
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(issues)
+        }
+    }
+}
+
 /// Surface category for regulatory classification
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SurfaceCategory {
@@ -657,6 +818,249 @@ mod tests {
         assert_eq!(
             proposal.surface_definition.category,
             SurfaceCategory::Regulatory
+        );
+    }
+
+    fn interval(lower_bound: f64, upper_bound: f64) -> IntervalDefinition {
+        IntervalDefinition {
+            lower_bound,
+            upper_bound,
+            label: None,
+        }
+    }
+
+    fn valid_surface() -> SurfaceDefinition {
+        SurfaceDefinition {
+            surface_id: "TEST-SURFACE".to_string(),
+            name: "Test surface".to_string(),
+            description: "A well-formed test surface".to_string(),
+            category: SurfaceCategory::Macro,
+            event_type: EventType::Scalar {
+                min: 0.0,
+                max: 100.0,
+                unit: "bp".to_string(),
+            },
+            resolution_mechanism: ResolutionMechanism::OfficialAnnouncement {
+                source: "Official release".to_string(),
+                expected_format: "Press release".to_string(),
+            },
+            intervals: vec![interval(0.0, 25.0), interval(25.0, 50.0)],
+            edge_strikes: vec![],
+            expected_resolution: Some(chrono::Utc::now()),
+            contract_specs: ContractSpecifications::default(),
+        }
+    }
+
+    fn issues(surface: &SurfaceDefinition) -> Vec<SpecIssue> {
+        surface
+            .validate()
+            .expect_err("expected an internally inconsistent definition")
+    }
+
+    fn fields(issues: &[SpecIssue]) -> Vec<&str> {
+        issues.iter().map(|issue| issue.field.as_str()).collect()
+    }
+
+    #[test]
+    fn validate_accepts_well_formed_definition() {
+        assert!(valid_surface().validate().is_ok());
+    }
+
+    #[test]
+    fn validate_accepts_contiguous_ladder_in_any_order() {
+        let mut surface = valid_surface();
+        surface.intervals = vec![
+            interval(50.0, 75.0),
+            interval(0.0, 25.0),
+            interval(25.0, 50.0),
+            interval(75.0, 100.0),
+        ];
+
+        assert!(surface.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_reports_overlapping_interval_bounds() {
+        let mut surface = valid_surface();
+        surface.intervals = vec![interval(0.0, 25.0), interval(20.0, 50.0)];
+
+        let issues = issues(&surface);
+        assert_eq!(fields(&issues), vec!["intervals"]);
+        assert!(issues[0].reason.contains("overlapping"));
+    }
+
+    #[test]
+    fn validate_reports_gapped_interval_bounds() {
+        let mut surface = valid_surface();
+        surface.intervals = vec![interval(0.0, 25.0), interval(30.0, 50.0)];
+
+        let issues = issues(&surface);
+        assert_eq!(fields(&issues), vec!["intervals"]);
+        assert!(issues[0].reason.contains("gap"));
+    }
+
+    #[test]
+    fn validate_reports_interval_with_non_increasing_bounds() {
+        for (lower, upper) in [(10.0, 10.0), (20.0, 10.0)] {
+            let mut surface = valid_surface();
+            surface.intervals = vec![interval(lower, upper)];
+
+            let issues = issues(&surface);
+            assert_eq!(fields(&issues), vec!["intervals[0].lower_bound"]);
+            assert!(issues[0].reason.contains("lower_bound >= upper_bound"));
+        }
+    }
+
+    #[test]
+    fn validate_reports_scalar_with_min_not_below_max() {
+        for (min, max) in [(50.0, 50.0), (60.0, 50.0)] {
+            let mut surface = valid_surface();
+            surface.event_type = EventType::Scalar {
+                min,
+                max,
+                unit: "bp".to_string(),
+            };
+
+            assert_eq!(fields(&issues(&surface)), vec!["event_type.scalar.min"]);
+        }
+    }
+
+    #[test]
+    fn validate_reports_categorical_with_fewer_than_two_options() {
+        let mut surface = valid_surface();
+        surface.event_type = EventType::Categorical {
+            options: vec!["only".to_string()],
+        };
+
+        let issues = issues(&surface);
+        assert_eq!(fields(&issues), vec!["event_type.categorical.options"]);
+        assert!(issues[0].reason.contains("at least two options"));
+    }
+
+    #[test]
+    fn validate_reports_duplicate_categorical_options() {
+        let mut surface = valid_surface();
+        surface.event_type = EventType::Categorical {
+            options: vec!["up".to_string(), "down".to_string(), "up".to_string()],
+        };
+
+        let issues = issues(&surface);
+        assert_eq!(fields(&issues), vec!["event_type.categorical.options"]);
+        assert!(issues[0].reason.contains("up"));
+    }
+
+    #[test]
+    fn validate_reports_consensus_threshold_outside_range() {
+        for threshold in [0.0, 0.5, f64::NAN, 1.01] {
+            let mut surface = valid_surface();
+            surface.resolution_mechanism = ResolutionMechanism::MultiSource {
+                sources: vec!["A".to_string(), "B".to_string()],
+                consensus_threshold: threshold,
+            };
+
+            assert_eq!(
+                fields(&issues(&surface)),
+                vec!["resolution_mechanism.multisource.consensus_threshold"]
+            );
+        }
+    }
+
+    #[test]
+    fn validate_accepts_upper_consensus_threshold_boundary() {
+        let mut surface = valid_surface();
+        surface.resolution_mechanism = ResolutionMechanism::MultiSource {
+            sources: vec!["A".to_string(), "B".to_string()],
+            consensus_threshold: 1.0,
+        };
+
+        assert!(surface.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_reports_multisource_with_fewer_than_two_sources() {
+        let mut surface = valid_surface();
+        surface.resolution_mechanism = ResolutionMechanism::MultiSource {
+            sources: vec!["only".to_string()],
+            consensus_threshold: 0.75,
+        };
+
+        assert_eq!(
+            fields(&issues(&surface)),
+            vec!["resolution_mechanism.multisource.sources"]
+        );
+    }
+
+    #[test]
+    fn validate_reports_date_based_with_earliest_not_before_latest() {
+        let latest = chrono::Utc::now();
+        let earliest = latest + chrono::Duration::days(1);
+        for (earliest, latest) in [(latest, latest), (earliest, latest)] {
+            let mut surface = valid_surface();
+            surface.event_type = EventType::DateBased { earliest, latest };
+
+            assert_eq!(
+                fields(&issues(&surface)),
+                vec!["event_type.date_based.earliest"]
+            );
+        }
+    }
+
+    #[test]
+    fn validate_reports_missing_expected_resolution() {
+        let mut surface = valid_surface();
+        surface.expected_resolution = None;
+
+        let issues = issues(&surface);
+        assert_eq!(fields(&issues), vec!["expected_resolution"]);
+        assert_eq!(issues[0].reason, "expected_resolution is required");
+    }
+
+    #[test]
+    fn validate_accepts_valid_categorical_date_based_and_multisource_definitions() {
+        let mut surface = valid_surface();
+        surface.event_type = EventType::Categorical {
+            options: vec!["up".to_string(), "down".to_string()],
+        };
+        surface.resolution_mechanism = ResolutionMechanism::MultiSource {
+            sources: vec!["A".to_string(), "B".to_string()],
+            consensus_threshold: 0.75,
+        };
+        assert!(surface.validate().is_ok());
+
+        let later = chrono::Utc::now() + chrono::Duration::days(1);
+        surface.event_type = EventType::DateBased {
+            earliest: chrono::Utc::now(),
+            latest: later,
+        };
+        assert!(surface.validate().is_ok());
+    }
+
+    #[test]
+    fn validate_reports_every_problem_not_just_the_first() {
+        let mut surface = valid_surface();
+        surface.event_type = EventType::Scalar {
+            min: 60.0,
+            max: 50.0,
+            unit: "bp".to_string(),
+        };
+        surface.resolution_mechanism = ResolutionMechanism::MultiSource {
+            sources: vec!["only".to_string()],
+            consensus_threshold: 0.25,
+        };
+        surface.intervals = vec![interval(20.0, 10.0)];
+        surface.expected_resolution = None;
+
+        let issues = issues(&surface);
+        assert_eq!(issues.len(), 5);
+        assert_eq!(
+            fields(&issues),
+            vec![
+                "event_type.scalar.min",
+                "resolution_mechanism.multisource.consensus_threshold",
+                "resolution_mechanism.multisource.sources",
+                "intervals[0].lower_bound",
+                "expected_resolution",
+            ]
         );
     }
 }
