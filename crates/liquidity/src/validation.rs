@@ -404,24 +404,43 @@ struct TradeRecord {
 pub struct SurveillanceThresholds {
     /// Minimum quote lifetime before cancellation is suspicious (ms)
     pub min_quote_lifetime_ms: u64,
+    /// Look-back window for spoofing detection (minutes)
+    pub spoofing_window_mins: i64,
+    /// Maximum quick-cancel percentage before a spoofing alert (percent)
+    pub max_spoofing_cancel_rate_pct: f64,
+    /// Minimum number of quick cancellations before a spoofing alert
+    pub min_spoofing_quick_cancels: usize,
     /// Quote-to-trade ratio threshold for spoofing detection
     pub quote_to_trade_ratio: f64,
     /// Time window for wash trade detection (seconds)
     pub wash_trade_window_secs: i64,
     /// Maximum self-trade percentage before alert
     pub max_self_trade_pct: f64,
-    /// Layering detection - number of price levels
+    /// Minimum number of self-trades before a wash-trade alert
+    pub min_wash_trade_self_trades: usize,
+    /// Look-back window for excessive quoting detection (minutes)
+    pub excessive_quoting_window_mins: i64,
+    /// Maximum quotes without trades before an excessive-quoting alert
+    pub max_quotes_without_trades: usize,
+    /// Layering detection - number of price levels.
+    /// No layering check is implemented yet; this field is currently unused.
     pub layering_levels: usize,
 }
 
 impl Default for SurveillanceThresholds {
     fn default() -> Self {
         Self {
-            min_quote_lifetime_ms: 100, // 100ms minimum
-            quote_to_trade_ratio: 50.0, // 50 quotes per trade is suspicious
-            wash_trade_window_secs: 60, // 1 minute window
-            max_self_trade_pct: 5.0,    // 5% self-trading threshold
-            layering_levels: 5,         // 5 levels of layering
+            min_quote_lifetime_ms: 100,         // 100ms minimum
+            spoofing_window_mins: 5,            // 5 minute look-back
+            max_spoofing_cancel_rate_pct: 50.0, // 50% quick cancels
+            min_spoofing_quick_cancels: 10,     // at least 10 quick cancels
+            quote_to_trade_ratio: 50.0,         // 50 quotes per trade is suspicious
+            wash_trade_window_secs: 60,         // 1 minute window
+            max_self_trade_pct: 5.0,            // 5% self-trading threshold
+            min_wash_trade_self_trades: 3,      // at least 3 self-trades
+            excessive_quoting_window_mins: 5,   // 5 minute look-back
+            max_quotes_without_trades: 100,     // more than 100 quotes with no trades
+            layering_levels: 5,                 // 5 levels of layering
         }
     }
 }
@@ -442,7 +461,8 @@ pub struct SurveillanceAlert {
 pub enum AlertType {
     /// Quotes cancelled very quickly (potential spoofing)
     SpoofingDetected,
-    /// Multiple orders at different price levels (layering)
+    /// Multiple orders at different price levels (layering).
+    /// No layering check is implemented yet; this alert is never produced.
     LayeringDetected,
     /// Trading with self (wash trading)
     WashTradeDetected,
@@ -549,7 +569,9 @@ impl MarketSurveillance {
 
         let recent_quotes: Vec<_> = history
             .iter()
-            .filter(|r| r.timestamp > Utc::now() - Duration::minutes(5))
+            .filter(|r| {
+                r.timestamp > Utc::now() - Duration::minutes(self.thresholds.spoofing_window_mins)
+            })
             .collect();
 
         if recent_quotes.is_empty() {
@@ -569,7 +591,9 @@ impl MarketSurveillance {
 
         let cancel_rate = quick_cancels.len() as f64 / recent_quotes.len() as f64 * 100.0;
 
-        if cancel_rate > 50.0 && quick_cancels.len() >= 10 {
+        if cancel_rate > self.thresholds.max_spoofing_cancel_rate_pct
+            && quick_cancels.len() >= self.thresholds.min_spoofing_quick_cancels
+        {
             return Some(SurveillanceAlert {
                 alert_type: AlertType::SpoofingDetected,
                 maker_id: maker_id.to_string(),
@@ -621,7 +645,9 @@ impl MarketSurveillance {
 
         let self_trade_pct = self_trades.len() as f64 / maker_trades.len() as f64 * 100.0;
 
-        if self_trade_pct > self.thresholds.max_self_trade_pct && self_trades.len() >= 3 {
+        if self_trade_pct > self.thresholds.max_self_trade_pct
+            && self_trades.len() >= self.thresholds.min_wash_trade_self_trades
+        {
             return Some(SurveillanceAlert {
                 alert_type: AlertType::WashTradeDetected,
                 maker_id: maker_id.to_string(),
@@ -647,7 +673,7 @@ impl MarketSurveillance {
     /// Check for excessive quoting
     fn check_excessive_quoting(&self, maker_id: &str) -> Option<SurveillanceAlert> {
         let history = self.quote_history.get(maker_id)?;
-        let cutoff = Utc::now() - Duration::minutes(5);
+        let cutoff = Utc::now() - Duration::minutes(self.thresholds.excessive_quoting_window_mins);
 
         let recent_quotes = history.iter().filter(|r| r.timestamp > cutoff).count();
 
@@ -657,12 +683,15 @@ impl MarketSurveillance {
             .filter(|t| t.timestamp > cutoff && (t.buyer_id == maker_id || t.seller_id == maker_id))
             .count();
 
-        if recent_trades == 0 && recent_quotes > 100 {
+        if recent_trades == 0 && recent_quotes > self.thresholds.max_quotes_without_trades {
             return Some(SurveillanceAlert {
                 alert_type: AlertType::ExcessiveQuoting,
                 maker_id: maker_id.to_string(),
                 severity: AlertSeverity::Medium,
-                description: format!("{} quotes with 0 trades in 5 minutes", recent_quotes),
+                description: format!(
+                    "{} quotes with 0 trades in {} minutes",
+                    recent_quotes, self.thresholds.excessive_quoting_window_mins
+                ),
                 timestamp: Utc::now(),
                 evidence: serde_json::json!({
                     "quote_count": recent_quotes,
@@ -899,5 +928,119 @@ mod tests {
         let warnings = monitor.makers_near_limits(80.0);
         assert!(!warnings.is_empty());
         assert!(warnings.iter().any(|(id, _)| id == "mm1"));
+    }
+
+    #[test]
+    fn test_spoofing_custom_min_quick_cancels() {
+        let record_quotes = |surveillance: &mut MarketSurveillance| {
+            for i in 0..10 {
+                surveillance.record_quote(
+                    "mm1",
+                    Quote {
+                        quote_id: format!("q{}", i),
+                        quote_target: QuoteTarget::Interval(IntervalRange::new(0, 25)),
+                        bid_price: Some(0.45),
+                        bid_quantity: Some(100),
+                        ask_price: Some(0.55),
+                        ask_quantity: Some(100),
+                    },
+                );
+            }
+            for i in 0..8 {
+                surveillance.record_cancellation("mm1", &format!("q{}", i));
+                if let Some(history) = surveillance.quote_history.get_mut("mm1") {
+                    for record in history.iter_mut() {
+                        if record.quote.quote_id == format!("q{}", i) {
+                            record.time_to_cancel_ms = Some(50);
+                        }
+                    }
+                }
+            }
+        };
+
+        // 8 quick cancels out of 10 quotes is 80%, but below the default minimum of 10
+        let mut default_surveillance = MarketSurveillance::default();
+        record_quotes(&mut default_surveillance);
+        assert!(!default_surveillance
+            .check_for_alerts("mm1")
+            .iter()
+            .any(|a| a.alert_type == AlertType::SpoofingDetected));
+
+        let mut custom_surveillance = MarketSurveillance::new(SurveillanceThresholds {
+            min_spoofing_quick_cancels: 8,
+            ..Default::default()
+        });
+        record_quotes(&mut custom_surveillance);
+        assert!(custom_surveillance
+            .check_for_alerts("mm1")
+            .iter()
+            .any(|a| a.alert_type == AlertType::SpoofingDetected));
+    }
+
+    #[test]
+    fn test_wash_trade_custom_min_self_trades() {
+        let record_trades = |surveillance: &mut MarketSurveillance| {
+            for _ in 0..7 {
+                surveillance.record_trade("mm1", "other", 0.5, 100);
+            }
+            for _ in 0..3 {
+                surveillance.record_trade("mm1", "mm1", 0.5, 100);
+            }
+        };
+
+        // 3 of 10 trades are self-trades: meets the default minimum of 3
+        let mut default_surveillance = MarketSurveillance::default();
+        record_trades(&mut default_surveillance);
+        assert!(default_surveillance
+            .check_for_alerts("mm1")
+            .iter()
+            .any(|a| a.alert_type == AlertType::WashTradeDetected));
+
+        let mut custom_surveillance = MarketSurveillance::new(SurveillanceThresholds {
+            min_wash_trade_self_trades: 4,
+            ..Default::default()
+        });
+        record_trades(&mut custom_surveillance);
+        assert!(!custom_surveillance
+            .check_for_alerts("mm1")
+            .iter()
+            .any(|a| a.alert_type == AlertType::WashTradeDetected));
+    }
+
+    #[test]
+    fn test_excessive_quoting_custom_max_quotes_without_trades() {
+        let record_quotes = |surveillance: &mut MarketSurveillance| {
+            for i in 0..5 {
+                surveillance.record_quote(
+                    "mm1",
+                    Quote {
+                        quote_id: format!("q{}", i),
+                        quote_target: QuoteTarget::Interval(IntervalRange::new(0, 25)),
+                        bid_price: Some(0.45),
+                        bid_quantity: Some(100),
+                        ask_price: Some(0.55),
+                        ask_quantity: Some(100),
+                    },
+                );
+            }
+        };
+
+        // 5 quotes with no trades is below the default maximum of 100
+        let mut default_surveillance = MarketSurveillance::default();
+        record_quotes(&mut default_surveillance);
+        assert!(!default_surveillance
+            .check_for_alerts("mm1")
+            .iter()
+            .any(|a| a.alert_type == AlertType::ExcessiveQuoting));
+
+        let mut custom_surveillance = MarketSurveillance::new(SurveillanceThresholds {
+            max_quotes_without_trades: 4,
+            ..Default::default()
+        });
+        record_quotes(&mut custom_surveillance);
+        assert!(custom_surveillance
+            .check_for_alerts("mm1")
+            .iter()
+            .any(|a| a.alert_type == AlertType::ExcessiveQuoting));
     }
 }
